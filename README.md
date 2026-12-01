@@ -211,10 +211,11 @@ go test ./...
 go run ./cmd/merchant-service -conf ./configs
 ```
 
-在另一个终端发送请求。将示例中的 `reviewID` 和 `storeID` 换成下游中属于该店铺且尚未回复的评价及其店铺 ID。成功时，JSON 响应中的 `replyID` 是下游生成的 ID，按 Proto JSON 的 `int64` 格式编码为字符串。
+在另一个终端发送请求。将示例中的 `reviewID` 和 `storeID` 换成下游中属于该店铺且尚未回复的评价及其店铺 ID。示例使用 Kratos 生成的 HTTP 客户端采用的 `application/protojson`，请求中的两个 ID 和响应中的 `replyID` 都用字符串表示。
 
 ```bash
 curl -X POST http://127.0.0.1:8001/business/v1/review/reply \
-  -H 'Content-Type: application/json' \
+  -H 'Content-Type: application/protojson' \
+  -H 'Accept: application/protojson' \
   -d '{"reviewID":"12","storeID":"34","content":"感谢您的评价","picInfo":"","videoInfo":""}'
 ```
