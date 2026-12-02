@@ -4,6 +4,19 @@
 
 本文以本机缓存的 Kratos v3 GORM Gen 模板 `47bfd19` 和当前源码为依据，按依赖顺序记录项目改动。
 
+## 当前接口与构建
+
+本服务从 [`api/business/v1`](api/business/v1) 导入自己的商家接口。`make api` 读取本地 Proto，生成 Go 绑定和 `openapi.yaml`。`make config` 生成内部配置绑定。
+
+调用 Review 时，从 [evaluation-apis](https://github.com/muouren17/evaluation-apis) 子模块导入 `api/review/v1`。克隆后，用有读取权限的 GitHub 凭据初始化子模块。
+
+```bash
+git submodule update --init --recursive
+go test ./...
+```
+
+对外发布接口变更时，把本地 Proto 的改动同步到共享仓库对应目录，保留共享仓库的 `go_package`。在共享仓库运行 `buf generate` 并推送，再由调用方更新子模块提交。
+
 ## 1. 创建项目和接口骨架
 
 准备 Kratos CLI、`make` 和 Go 1.26.10 或更高版本。Go 版本以项目的 `go.mod` 为准。在新项目的父目录运行以下命令。
@@ -67,17 +80,7 @@ make api
 
 ## 3. 接入共享评价接口及下游配置
 
-用 Git 子模块引入 `review-api`。以下提交对应当前项目使用的 `ReplyReview` 客户端。`go.mod` 的 `replace` 让 Go 从本地子模块目录读取共享接口。[子模块声明](.gitmodules) · [Go 模块配置](go.mod)
-
-```bash
-git submodule add https://github.com/muouren17/review-api.git third_party/review-api
-git -C third_party/review-api checkout 401499deda3b4b3255b2dc6072ba41c65f855793
-git add third_party/review-api
-go mod edit -go=1.26.10
-go mod edit -require=github.com/muouren17/review-api@v0.0.0
-go mod edit -replace=github.com/muouren17/review-api=./third_party/review-api
-go mod edit -require=buf.build/go/protovalidate@v1.4.1
-```
+服务通过 `evaluation-apis` 子模块导入下游评价客户端，商家接口使用本地 `api/business/v1`。`go.mod` 的 `replace` 指向本地子模块。[子模块声明](.gitmodules) · [Go 模块配置](go.mod)
 
 在 `internal/conf/conf.proto` 的 `message Data` 内添加以下配置定义。`review` 使用字段编号 `3`，`target` 指向下游 gRPC 地址，`plaintext` 控制客户端是否使用明文连接。[配置定义](internal/conf/conf.proto)
 

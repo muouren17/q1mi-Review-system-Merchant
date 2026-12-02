@@ -15,7 +15,7 @@ import (
 	kratosgrpc "github.com/go-kratos/kratos/v3/transport/grpc"
 	"github.com/google/wire"
 	consulapi "github.com/hashicorp/consul/api"
-	reviewv1 "github.com/muouren17/review-api/api/review/v1"
+	reviewv1 "github.com/muouren17/evaluation-apis/api/review/v1"
 )
 
 // ProviderSet supplies the shared clients and repositories to Wire.

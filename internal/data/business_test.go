@@ -13,7 +13,7 @@ import (
 	"merchant-service/internal/biz"
 	"merchant-service/internal/conf"
 
-	reviewv1 "github.com/muouren17/review-api/api/review/v1"
+	reviewv1 "github.com/muouren17/evaluation-apis/api/review/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"

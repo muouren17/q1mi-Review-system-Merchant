@@ -5,7 +5,7 @@ import (
 
 	"merchant-service/internal/biz"
 
-	reviewv1 "github.com/muouren17/review-api/api/review/v1"
+	reviewv1 "github.com/muouren17/evaluation-apis/api/review/v1"
 )
 
 type BusinessRepo struct {
