@@ -12,10 +12,16 @@ option java_package = "api.business.v1";
 service Business {
     rpc ReplyReview(ReplyReviewRequest)returns(ReplyReviewReply){
         option (google.api.http) = {
-          post: "/business/v1/review/reply"
+          post: "/b/v1/review/reply"
           body: "*"
         };
     };
+    rpc AppealReview(AppealReviewRequest)returns(AppealReviewReply){
+        option (google.api.http) = {
+          post: "/b/v1/review/appeal"
+          body: "*"
+        };
+    }
 }
 
 message ReplyReviewRequest {
@@ -28,4 +34,16 @@ message ReplyReviewRequest {
 
 message ReplyReviewReply {
     int64 replyID=1;
+}
+
+message AppealReviewRequest{
+    int64 reviewID = 1 [(buf.validate.field).int64 = {gt: 0}];
+    int64 storeID = 2 [(buf.validate.field).int64 = {gt: 0}];
+    string reason = 3 [(buf.validate.field).string = {min_len: 2, max_len:200}];
+    string content = 4 [(buf.validate.field).string = {min_len: 2, max_len:200}];
+    string picInfo = 5;
+    string videoInfo = 6;
+}
+message AppealReviewReply {
+	int64 appealID = 1;
 }

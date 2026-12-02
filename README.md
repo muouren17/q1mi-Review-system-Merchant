@@ -327,3 +327,123 @@ go test -v ./internal/data -run '^TestBusinessRepoReplyForwardsToReview$'
 ```bash
 curl -fsS 'http://127.0.0.1:8500/v1/health/service/review.service?passing=true'
 ```
+
+## 10. 切换到 evaluation-apis 共享接口
+
+### 10.1 更换 Git 子模块和 Go 依赖
+
+从已有 `third_party/review-api` 的版本继续，在仓库根目录执行以下命令。新子模块锁定到 `1e1cea0`，其中提供了下游 `Review` 的 Go 绑定。添加子模块时需要有权读取共享仓库。[子模块声明](.gitmodules) · [共享 Review 定义](third_party/evaluation-apis/api/review/v1/review.proto)
+
+```bash
+git rm third_party/review-api
+git submodule add https://github.com/muouren17/evaluation-apis.git third_party/evaluation-apis
+git -C third_party/evaluation-apis checkout --detach 1e1cea01f34df61d2bdf285bdecdeb26d2847afd
+git add third_party/evaluation-apis
+
+go mod edit -droprequire=github.com/muouren17/review-api \
+  -dropreplace=github.com/muouren17/review-api \
+  -require=github.com/muouren17/evaluation-apis@v0.0.0 \
+  -replace=github.com/muouren17/evaluation-apis=./third_party/evaluation-apis
+```
+
+### 10.2 更新下游客户端的导入
+
+将 `internal/data/data.go`、`internal/data/business.go` 和 `internal/data/business_test.go` 中的 `reviewv1` 导入换成共享模块路径。共享模块的生成文件随子模块提交获取。商家服务自己的 Proto 仍在本地 `api/business/v1`，由 `make api` 生成本服务的绑定。[客户端](internal/data/data.go) · [仓储](internal/data/business.go) · [测试](internal/data/business_test.go) · [本地商家 Proto](api/business/v1/business.proto)
+
+```go
+import reviewv1 "github.com/muouren17/evaluation-apis/api/review/v1"
+```
+
+```bash
+go mod tidy
+go test ./...
+```
+
+## 11. 新增评价申诉并调整回复路由
+
+### 11.1 修改 Proto 并重新生成绑定
+
+在本地 `api/business/v1/business.proto` 中，将 `ReplyReview` 的 HTTP 注解改为 `POST /b/v1/review/reply`。第 8 节记录的是旧地址，使用当前版本联调回复时，把示例地址换成 `/b/v1/review/reply`。回复的 gRPC 方法名仍为 `/api.business.v1.Business/ReplyReview`。[商家接口定义](api/business/v1/business.proto)
+
+在 `service Business` 中加入以下 RPC，将整个 HTTP 请求体绑定到 `AppealReviewRequest`。在服务定义外新增请求和响应消息。[申诉接口定义](api/business/v1/business.proto)
+
+```proto
+// 放在 service Business 内。
+rpc AppealReview(AppealReviewRequest) returns (AppealReviewReply) {
+  option (google.api.http) = {
+    post: "/b/v1/review/appeal"
+    body: "*"
+  };
+}
+```
+
+```proto
+message AppealReviewRequest {
+  int64 reviewID = 1 [(buf.validate.field).int64 = {gt: 0}];
+  int64 storeID = 2 [(buf.validate.field).int64 = {gt: 0}];
+  string reason = 3 [(buf.validate.field).string = {min_len: 2, max_len: 200}];
+  string content = 4 [(buf.validate.field).string = {min_len: 2, max_len: 200}];
+  string picInfo = 5;
+  string videoInfo = 6;
+}
+
+message AppealReviewReply {
+  int64 appealID = 1;
+}
+```
+
+运行 `make api`。Buf 调用生成器，更新 `business.pb.go`、`business_grpc.pb.go`、`business_http.pb.go` 和 `openapi.yaml`。申诉的 gRPC 方法名为 `/api.business.v1.Business/AppealReview`，现有的 `Business` 服务注册会加载新方法和新的 HTTP 路由。[Go 消息](api/business/v1/business.pb.go) · [gRPC 绑定](api/business/v1/business_grpc.pb.go) · [Kratos HTTP 绑定](api/business/v1/business_http.pb.go) · [OpenAPI](openapi.yaml)
+
+### 11.2 增加申诉参数和用例
+
+在 `internal/biz/param.go` 手写 `AppealParam`。在 `internal/biz/business.go` 的 `BusinessRepo` 中增加 `AppealReview(context.Context, *AppealParam) (int64, error)`，再让 `BusinessUsecase.AppealReview` 记录调试日志并调用该方法。[业务参数](internal/biz/param.go) · [用例与仓储接口](internal/biz/business.go)
+
+```go
+type AppealParam struct {
+    ReviewID  int64
+    StoreID   int64
+    Reason    string
+    Content   string
+    PicInfo   string
+    VideoInfo string
+}
+
+func (uc *BusinessUsecase) AppealReview(ctx context.Context, param *AppealParam) (int64, error) {
+    uc.logger.DebugContext(ctx, "[biz] AppealReview")
+    return uc.repo.AppealReview(ctx, param)
+}
+```
+
+### 11.3 转发申诉并返回下游 ID
+
+在 `internal/data/business.go` 实现 `BusinessRepo.AppealReview`，将六个字段映射到共享接口的 `reviewv1.AppealReviewRequest`。调用已有 `ReviewClient` 的 `AppealReview`，成功时读取 `GetAppealID()`，失败时透传错误。申诉记录由下游评价服务处理。[仓储实现](internal/data/business.go)
+
+```go
+func (r *BusinessRepo) AppealReview(ctx context.Context, param *biz.AppealParam) (int64, error) {
+    reply, err := r.data.reviewClient.AppealReview(ctx, &reviewv1.AppealReviewRequest{
+        ReviewID:  param.ReviewID,
+        StoreID:   param.StoreID,
+        Reason:    param.Reason,
+        Content:   param.Content,
+        PicInfo:   param.PicInfo,
+        VideoInfo: param.VideoInfo,
+    })
+    if err != nil {
+        return 0, err
+    }
+    return reply.GetAppealID(), nil
+}
+```
+
+在 `internal/service/business.go` 实现 `BusinessService.AppealReview`，将本地 Proto 请求的六个字段转换成 `biz.AppealParam`，调用 `s.uc.AppealReview(ctx, param)`，最后把返回的 ID 写入 `pb.AppealReviewReply.AppealID`。[申诉 handler](internal/service/business.go)
+
+### 11.4 联调申诉入口
+
+运行 `go test ./...` 检查构建和已有测试。再按第 9 节启动可处理 `Review.AppealReview` 的下游服务和商家服务，用下列请求验证申诉。将示例中的评价 ID 和店铺 ID 换成本地测试数据。成功时，响应包含下游返回的 `appealID`，以 ProtoJSON 字符串表示。
+
+```bash
+curl -fsS -X POST http://127.0.0.1:8001/b/v1/review/appeal \
+  -H 'Content-Type: application/protojson' \
+  -H 'Accept: application/protojson' \
+  -d '{"reviewID":"12","storeID":"34","reason":"评价有误","content":"请核实订单记录","picInfo":"photo","videoInfo":"video"}'
+```

@@ -29,3 +29,18 @@ func (r *BusinessRepo) Reply(ctx context.Context, param *biz.ReplyParam) (int64,
 	}
 	return reply.GetReplyID(), nil
 }
+
+func (r *BusinessRepo) AppealReview(ctx context.Context, param *biz.AppealParam) (int64, error) {
+	reply, err := r.data.reviewClient.AppealReview(ctx, &reviewv1.AppealReviewRequest{
+		ReviewID:  param.ReviewID,
+		StoreID:   param.StoreID,
+		Reason:    param.Reason,
+		Content:   param.Content,
+		PicInfo:   param.PicInfo,
+		VideoInfo: param.VideoInfo,
+	})
+	if err != nil {
+		return 0, err
+	}
+	return reply.GetAppealID(), nil
+}
