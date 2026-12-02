@@ -219,3 +219,108 @@ curl -X POST http://127.0.0.1:8001/business/v1/review/reply \
   -H 'Accept: application/protojson' \
   -d '{"reviewID":"12","storeID":"34","content":"感谢您的评价","picInfo":"","videoInfo":""}'
 ```
+
+## 9. 接入 Consul 服务发现
+
+第 8 节验证了按固定 gRPC 地址转发的版本。本节把默认目标改为 `discovery:///review.service`，让商家服务通过 Consul 获取评价服务实例。填写 `host:port` 时仍可直连。
+
+### 9.1 添加 Consul 依赖
+
+引入 Kratos 的 Consul 适配器和 HashiCorp 的 Consul API 客户端。[依赖版本](go.mod)
+
+```bash
+go get github.com/go-kratos/kratos/contrib/registry/consul/v3@v3.0.0-20261123032133-56cfd65deee9 \
+  github.com/hashicorp/consul/api@v1.34.2
+```
+
+### 9.2 添加注册中心配置
+
+在 `internal/conf/conf.proto` 的 `Bootstrap` 内手写 `Registry registry = 3;`，并在文件末尾新增以下消息。[配置定义](internal/conf/conf.proto)
+
+```proto
+message Registry {
+  message Consul {
+    string address = 1;
+    string scheme = 2;
+  }
+  Consul consul = 1;
+}
+```
+
+在 `configs/config.yaml` 中修改 `data.review.target`，并新增与 `data` 同级的 `registry`。`scheme` 用于访问 Consul API，`plaintext` 控制与评价服务的 gRPC 连接。[运行配置](configs/config.yaml)
+
+```yaml
+data:
+  review:
+    target: discovery:///review.service
+    plaintext: true
+registry:
+  consul:
+    address: 127.0.0.1:8500
+    scheme: http
+```
+
+运行 `make config`。Buf 调用 `protoc-gen-go` 更新 `internal/conf/conf.pb.go`，生成 `conf.Registry`、`conf.Registry_Consul` 和 `Bootstrap.GetRegistry()`。[生成的配置绑定](internal/conf/conf.pb.go)
+
+### 9.3 让 gRPC 客户端按目标选择连接方式
+
+在 `internal/data/data.go` 中将 `NewReviewServiceClient` 的参数改为 `c *conf.Data, registry *conf.Registry`，改用 Kratos 的 `transport/grpc` 创建连接。读取 `target` 并去掉两端的空白，空目标直接返回错误。通过 `WithEndpoint(target)` 设置目标，添加 `WithHealthCheck(false)`，并在 `plaintext` 为 `false` 时用 `WithTLSConfig(&tls.Config{})` 启用 TLS。[客户端实现](internal/data/data.go)
+
+如果目标以 `discovery:` 开头，检查格式并把 Consul 适配器交给 Kratos。Consul 查询返回健康实例，供 gRPC 客户端选择。`host:port` 直连分支通过 `WithTimeout(0)` 让调用方的 `context` 控制超时。
+
+```go
+if strings.HasPrefix(target, "discovery:") {
+    name, ok := strings.CutPrefix(target, "discovery:///")
+    if !ok || strings.TrimSpace(name) == "" {
+        return nil, nil, errors.New("review discovery target must be discovery:///service-name")
+    }
+
+    consulConfig := registry.GetConsul()
+    cfg := consulapi.DefaultConfig()
+    if address := strings.TrimSpace(consulConfig.GetAddress()); address != "" {
+        cfg.Address = address
+    }
+    if scheme := strings.TrimSpace(consulConfig.GetScheme()); scheme != "" {
+        cfg.Scheme = scheme
+    }
+
+    client, err := consulapi.NewClient(cfg)
+    if err != nil {
+        return nil, nil, fmt.Errorf("create Consul client: %w", err)
+    }
+    opts = append(opts, kratosgrpc.WithDiscovery(consul.New(client)))
+} else {
+    opts = append(opts, kratosgrpc.WithTimeout(0))
+}
+```
+
+用 `kratosgrpc.NewClient(context.Background(), opts...)` 创建连接，再用 `reviewv1.NewReviewClient(conn)` 创建共享客户端，并返回调用 `conn.Close()` 的清理函数。[连接创建与释放](internal/data/data.go)
+
+### 9.4 将注册中心配置传给 Wire
+
+在手写的 `cmd/merchant-service/wire.go` 中，给 `wireApp` 增加 `*conf.Registry` 参数，放在 `*conf.Server` 与 `*conf.Data` 之间。修改 `cmd/merchant-service/main.go` 中调用 `wireApp` 的一行。[Wire 声明](cmd/merchant-service/wire.go) · [启动入口](cmd/merchant-service/main.go)
+
+```go
+app, cleanup, err := wireApp(bc.GetServer(), bc.GetRegistry(), bc.GetData(), logger)
+```
+
+整理依赖后重新生成注入代码。Wire 自动更新 `cmd/merchant-service/wire_gen.go`，生成的 `wireApp` 会调用 `data.NewReviewServiceClient(confData, registry)`。[生成的注入代码](cmd/merchant-service/wire_gen.go)
+
+```bash
+go mod tidy
+make generate
+```
+
+### 9.5 验证直连和服务发现
+
+在 `internal/data/business_test.go` 中把 `TestBusinessRepoReplyForwardsToReview` 扩展为 `direct` 和 `consul` 两个子测试。直连用例使用临时 gRPC 服务的地址。发现用例用 `httptest` 模拟 Consul，在 `/v1/health/service/review.service` 的响应中通过 `Service.TaggedAddresses.grpc.Address` 返回 `grpc://` 地址。两个用例都核对转发字段和回复 ID。[仓储转发测试](internal/data/business_test.go)
+
+```bash
+go test -v ./internal/data -run '^TestBusinessRepoReplyForwardsToReview$'
+```
+
+使用默认配置联调时，先启动 Consul 和 `review-service`，确认 `review.service` 的健康实例带有可访问的 gRPC 地址，再按第 8 节启动商家服务并发送回复请求。[运行配置](configs/config.yaml)
+
+```bash
+curl -fsS 'http://127.0.0.1:8500/v1/health/service/review.service?passing=true'
+```

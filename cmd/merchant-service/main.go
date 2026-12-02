@@ -80,7 +80,7 @@ func main() {
 		panic(err)
 	}
 
-	app, cleanup, err := wireApp(bc.GetServer(), bc.GetData(), logger)
+	app, cleanup, err := wireApp(bc.GetServer(), bc.GetRegistry(), bc.GetData(), logger)
 	if err != nil {
 		panic(err)
 	}

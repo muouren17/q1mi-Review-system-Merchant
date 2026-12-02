@@ -23,8 +23,8 @@ import (
 // Injectors from wire.go:
 
 // wireApp initializes the Kratos application.
-func wireApp(confServer *conf.Server, confData *conf.Data, logger *slog.Logger) (*kratos.App, func(), error) {
-	reviewClient, cleanup, err := data.NewReviewServiceClient(confData)
+func wireApp(confServer *conf.Server, registry *conf.Registry, confData *conf.Data, logger *slog.Logger) (*kratos.App, func(), error) {
+	reviewClient, cleanup, err := data.NewReviewServiceClient(confData, registry)
 	if err != nil {
 		return nil, nil, err
 	}

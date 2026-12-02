@@ -2,8 +2,11 @@ package data
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -29,9 +32,43 @@ func TestBusinessRepoReplyForwardsToReview(t *testing.T) {
 	t.Cleanup(server.Stop)
 	go func() { _ = server.Serve(listener) }()
 
+	consulServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/health/service/review.service" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Consul-Index", "1")
+		_, _ = fmt.Fprintf(w, `[{"Service":{"ID":"review-1","Service":"review.service","TaggedAddresses":{"grpc":{"Address":%q}}}}]`,
+			"grpc://"+listener.Addr().String())
+	}))
+	t.Cleanup(consulServer.Close)
+
+	for _, tc := range []struct {
+		name     string
+		target   string
+		registry *conf.Registry
+	}{
+		{name: "direct", target: listener.Addr().String()},
+		{
+			name:   "consul",
+			target: "discovery:///review.service",
+			registry: &conf.Registry{
+				Consul: &conf.Registry_Consul{Address: consulServer.Listener.Addr().String(), Scheme: "http"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testBusinessRepoReply(t, tc.target, tc.registry)
+		})
+	}
+}
+
+func testBusinessRepoReply(t *testing.T, target string, registry *conf.Registry) {
+	t.Helper()
 	client, closeReview, err := NewReviewServiceClient(&conf.Data{
-		Review: &conf.Data_Review{Target: listener.Addr().String(), Plaintext: true},
-	})
+		Review: &conf.Data_Review{Target: target, Plaintext: true},
+	}, registry)
 	if err != nil {
 		t.Fatal(err)
 	}
